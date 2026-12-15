@@ -4,7 +4,7 @@
 // functions; the views pass the handlers. Shared (linked; install copies it).
 
 import { div, svg } from "gpui-kit";
-import { h_flex, Textarea } from "gpui-base";
+import { h_flex, v_flex, Textarea } from "gpui-base";
 import { LETTER_COLOR } from "./model.js";
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -101,7 +101,8 @@ export function filesHeader(t, h) {
         .min_w(0)
         .gap(4)
         .items_center()
-        .when(Boolean(s?.branch), (e) => e.child(icon("branch", 12, t.dim)).child(div().min_w(0).truncate().text_size(12).text_color(t.muted).child(s.branch))),
+        .when(h.repos != null, (e) => e.child(div().min_w(0).truncate().text_size(12).text_color(t.muted).child(`${h.repos} repo${h.repos === 1 ? "" : "s"}`)))
+        .when(h.repos == null && Boolean(s?.branch), (e) => e.child(icon("branch", 12, t.dim)).child(div().min_w(0).truncate().text_size(12).text_color(t.muted).child(s.branch))),
     )
     .when(h.notes > 0, (e) => e.child(pill(t, `${h.notes} note${h.notes > 1 ? "s" : ""}`, { accent: true, id: "gitview-notes-pill", onPress: h.onNotes })))
     .children(lineCounts(t, h.add, h.del))
@@ -165,6 +166,7 @@ export function diffHeader(t, view, { loading, onClose, rich }) {
     .when(Boolean(view), (e) =>
       e
         .child(letter(t, view.letter, 12))
+        .when(Boolean(view.repo), (e) => e.child(div().flex_none().max_w(160).truncate().text_size(12).text_color(t.muted).child(view.repo)))
         .child(pathLabel(t, view.path, { bold: true }))
         .children(lineCounts(t, view.add, view.del))
         .child(pill(t, view.scope)),
@@ -177,15 +179,14 @@ export function diffHeader(t, view, { loading, onClose, rich }) {
 // The stock Changes panel's commit row: enter commits the staged changes,
 // or everything when nothing is staged.
 // `narrow`: the button just says "Commit" (the message gets the room).
-export function commitBox(t, state, typing, staged, busy, onCommit, narrow = false) {
-  const ready = Boolean(state.value().trim()) && !busy;
-  return h_flex()
+// `target` (workspace mode): {repo, branch}, the repo it commits to, named
+// above the message.
+export function commitBox(t, state, typing, staged, busy, onCommit, narrow = false, target = null) {
+  const ready = Boolean(state.value().trim()) && !busy && (!target || Boolean(target.repo));
+  const row = h_flex()
     .flex_none()
     .items_end()
-    .p(10)
     .gap(8)
-    .border_t(1)
-    .border_color(t.border)
     .child(
       div()
         .id("gitview-commit-message")
@@ -219,6 +220,15 @@ export function commitBox(t, state, typing, staged, busy, onCommit, narrow = fal
         .text_size(12)
         .child(busy ? "Committing…" : narrow ? "Commit" : staged ? "Commit staged" : "Commit all"),
     );
+  const box = v_flex().flex_none().p(10).gap(6).border_t(1).border_color(t.border);
+  if (!target) return box.child(row);
+  const caption = target.repo
+    ? h_flex().min_w(0).gap(4).items_center().text_size(11).text_color(t.dim)
+      .child(div().flex_none().child(staged ? "Commit staged in" : "Commit all in"))
+      .child(div().flex_shrink(1).min_w(0).truncate().text_color(t.muted).child(target.repo))
+      .when(Boolean(target.branch), (e) => e.child(icon("branch", 10, t.dim)).child(div().flex_shrink(2).min_w(0).truncate().child(target.branch)))
+    : div().text_size(11).text_color(t.dim).child("Select a file to commit its repo");
+  return box.child(caption).child(row);
 }
 
 // ---- keys ---------------------------------------------------------------------

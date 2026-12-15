@@ -19,6 +19,9 @@ import { editorLabel } from "./nvim.js";
 const enterLabel = (v) => (v.handedOff(v.list()?.row()) ? "diff" : editorLabel(v.list()?.where.root, v.list()?.where.on));
 import { NOTE_ROW, deleteNote, jumpToNote, noteMove, noteRow } from "./notesview.js";
 
+// Workspace mode: the repo the commit row commits to (the selected row's).
+const commitTarget = (work) => (work.workspace ? { repo: work.currentRepo()?.rel ?? null, branch: work.status.branch ?? null } : null);
+
 const down = (v, cx) => v.move(1, cx);
 const up = (v, cx) => v.move(-1, cx);
 const back = (to) => (v, cx) => v.setMode(to, cx);
@@ -55,6 +58,7 @@ export const MODES = {
     enter: (v, cx, { row, line } = {}) => (row ? v.select(row, cx, { line }) : v.reshowWork(cx)),
     header: (v, t, notes) => filesHeader(t, {
       status: v.work?.status,
+      repos: v.work?.workspace ? v.work.shown().length : null,
       files: v.work?.files() ?? 0,
       ...v.work?.totals(),
       notes: notes.length,
@@ -67,7 +71,7 @@ export const MODES = {
     }),
     body: (v, t, focused) => filesBody(v, t, focused, v.work),
     under: (v, t) => (v.scope === "worktree" && v.work
-      ? commitBox(t, v.commitInput, v.typing, v.work.status.sections.some((s) => s.id === "staged"), v.commitRunning(), (cx) => v.commit(cx), v.width < 320)
+      ? commitBox(t, v.commitInput, v.typing, v.work.status.sections.some((s) => s.id === "staged"), v.commitRunning(), (cx) => v.commit(cx), v.width < 320, commitTarget(v.work))
       : null),
     keys: [
       { caps: ["j", "k"], label: "move", on: { j: down, down, k: up, up } },
@@ -118,7 +122,7 @@ export const MODES = {
     },
     header: (v, t) => subHeader(t, {
       title: "History",
-      detail: v.history.filter ? `since ${v.work?.where.base?.label ?? "the base"}` : v.work?.status.branch ?? "",
+      detail: [v.work?.workspace ? v.work.currentRepo()?.rel : null, v.history.filter ? `since ${v.work?.where.base?.label ?? "the base"}` : v.work?.status.branch ?? ""].filter(Boolean).join(" · "),
       pill: v.history.filter ? "branch" : "all",
       onPill: (cx) => { toggleLogFilter(v, cx); cx.notify(); },
       loading: v.loads.shown(),
@@ -145,7 +149,7 @@ export const MODES = {
     enter: (v) => { v.noteSel = Math.min(v.noteSel, Math.max(0, v.notes().length - 1)); },
     header: (v, t, notes) => subHeader(t, {
       title: "Notes",
-      detail: v.work?.where.root?.split("/").pop(),
+      detail: (v.work?.workspace ? v.work.folder : v.work?.where.root)?.split("/").pop(),
       pill: String(notes.length),
       onBack: (cx) => { v.setMode("files", cx); cx.notify(); },
       onSend: notes.length ? (cx) => { v.send(cx); cx.notify(); } : null,

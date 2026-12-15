@@ -32,6 +32,11 @@ import { unzoom } from "./zoom.js";
 import { footer } from "./chrome.js";
 import { chipsFor, handleKey, runCommand, showKeys } from "./keys.js";
 import { MODES } from "./modes.js";
+import { Workspace, discoverRepos, goneRepo, loadStatuses, watchWorkspace } from "./workspace.js";
+
+// The list's repo (or, in workspace mode, one of its repos) is the view's.
+const holds = (list, view) =>
+  Boolean(list && view) && (list.workspace ? list.holds(view) : view.root === list.where.root && view.on === list.where.on);
 
 // exec gives up on a program after 30 s: a commit that took that long may
 // still be running (a slow hook) or have finished.
@@ -52,6 +57,7 @@ export default class GitList extends View {
     this.width = 0; // layout px
     this.seen = { asks: {} };
     this.roots = new Map(); // "<machine>:<folder>" → its repo's root
+    this.plainFolders = new Set(); // "<machine>:<folder>": not in a repo (workspace mode)
     this.noSubmodules = new Set(); // repos (keys) whose status needs --ignore-submodules
     this.flash = new Flash(cx);
     this.loads = new Loads((m) => this.flash.set(m));
@@ -220,9 +226,11 @@ export default class GitList extends View {
     if (step) this.onStep(step, cx);
     if (!this.place.shown() || !this.cur.at) return;
     const ctx = this.context();
-    const stamped = Boolean(followStamp(this.watcher)); // another list's watch saw the repo change
+    const stamp = followStamp(this.watcher); // another list's watch saw the repo change
+    const stamped = Boolean(stamp);
     const moved = ctx.key !== this.ctx?.key; // not loaded yet, or another scope
-    if (moved || stamped) this.refresh(cx, { quiet: !moved, why: moved ? `place ${ctx.key}` : "stamp" });
+    const roots = stamped && !moved && this.work?.workspace && stamp !== "all" ? stamp.roots ?? null : null;
+    if (moved || stamped) this.refresh(cx, { quiet: !moved, why: moved ? `place ${ctx.key}` : "stamp", roots });
     this.followAsk(cx);
     if (this.place.closesForHerdrNvim) this.followHandoff(cx); // it hands its diff to herdr-nvim
   }
@@ -359,7 +367,7 @@ export default class GitList extends View {
       if (list?.row()?.kind === "file" && this.place.opensDiffPane) this.ensurePane(tab, cx);
       return;
     }
-    const row = list && list.where.root === rec.root && (list.where.commit ?? null) === rec.commit ? list.findFile(rec.path, rec.section) : null;
+    const row = list && holds(list, rec) && (list.where.commit ?? null) === rec.commit ? list.findFile(rec.path, rec.section, rec.root) : null;
     // Back on the diff, the keys on the list (v1: :q came back to the list).
     if (row) this.select(row, cx, { line: rec.line });
   }
@@ -564,9 +572,11 @@ export default class GitList extends View {
   // spinner.
   // `tv`: the tab's gitview to load (the shown one by default); its reply
   // is written there (within), whichever tab shows by then.
-  refresh(cx, { poll = false, quiet = poll, why = "" } = {}, tv = this.cur) {
+  // `roots`: in workspace mode, only these repos changed (a watch batch, an
+  // op on one repo); else all of them.
+  refresh(cx, { poll = false, quiet = poll, why = "", roots = null } = {}, tv = this.cur) {
     if (!tv.at) return;
-    this.within(tv, () => this.load(cx, tv, { poll, quiet, why }));
+    this.within(tv, () => this.load(cx, tv, { poll, quiet, why, roots }));
   }
 
   // `fn` with `tv` as the shown gitview, then the shown one again: a reply
@@ -582,7 +592,7 @@ export default class GitList extends View {
     }
   }
 
-  load(cx, tv, { poll, quiet, why }) {
+  load(cx, tv, { poll, quiet, why, roots = null }) {
     this.ctx = this.context();
     event("list", { refresh: why, tab: tv.at.tab });
     if (!this.ctx.cwd) {
@@ -590,6 +600,7 @@ export default class GitList extends View {
       this.error = "No folder";
       return;
     }
+    if (this.plainFolders.has(`${this.ctx.on ?? ""}:${this.ctx.cwd}`)) return this.loadWorkspace(cx, tv, { poll, quiet, roots });
     this.loads.latest(cx, `status:${tv.at.tab}`, async (cx, current) => {
       const started = Date.now();
       tv.statusAt = started;
@@ -610,6 +621,11 @@ export default class GitList extends View {
         if (current() && ctx.key === tv.ctx.key) this.within(tv, () => {
           const m = message(e);
           const noRepo = /not (inside )?a git repository/.test(m);
+          // A folder of repos: every repo below it (workspace.js).
+          if (noRepo) {
+            this.plainFolders.add(`${ctx.on ?? ""}:${ctx.cwd}`);
+            return this.loadWorkspace(cx, tv, { poll: false, quiet: false, roots: null });
+          }
           // The same repo as shown: a passing failure (a remote hiccup, a
           // timeout) keeps the list and says so in the footer.
           if (this.work && this.loadedKey === ctx.key && !noRepo) this.flash.set(m);
@@ -632,7 +648,7 @@ export default class GitList extends View {
     // The key by repo from now on (the same list for this folder).
     ctx.key = this.ctx.key = JSON.stringify([status.root, ctx.on ?? null, this.scope]);
     const where = { root: status.root, on: ctx.on ?? null, base: status.base ?? null };
-    const same = old && old.where.root === where.root && old.where.on === where.on && old.status.scope === status.scope;
+    const same = old && !old.workspace && old.where.root === where.root && old.where.on === where.on && old.status.scope === status.scope;
     if (same) old.update(status, where);
     else {
       this.work = new FileList(status, where);
@@ -666,6 +682,100 @@ export default class GitList extends View {
     knowEditor(where.root, where.on, cx);
   }
 
+  // ---- workspace mode (workspace.js) ------------------------------------------
+
+  // A folder that isn't in a repo: discover the repos below it (each time
+  // they all load) and load their statuses; `roots`: only those (a watch
+  // batch, an op), the rest kept as they are. One load at a time, as the
+  // single repo's (the same `latest` slot); repos asked for meanwhile wait
+  // in `tv.dirty` and load with the next one.
+  loadWorkspace(cx, tv, { poll, quiet, roots }) {
+    if (roots === null || tv.dirty === "all") tv.dirty = "all";
+    else tv.dirty = new Set([...(tv.dirty ?? []), ...roots]);
+    this.loads.latest(cx, `status:${tv.at.tab}`, async (cx, current) => {
+      const started = Date.now();
+      tv.statusAt = started;
+      const ctx = tv.ctx;
+      const want = tv.dirty === "all" ? "all" : new Set(tv.dirty ?? []);
+      const old = tv.work?.workspace && tv.work.folder === ctx.cwd && tv.work.on === (ctx.on ?? null) && tv.work.scope === tv.scope ? tv.work : null;
+      let found = null;
+      try {
+        if (want === "all" || !old || tv.rediscover) found = await discoverRepos(ctx.cwd, ctx.on);
+      } catch (e) {
+        if (current() && ctx.key === tv.ctx.key) this.within(tv, () => this.flash.set(message(e)));
+        return;
+      }
+      // `git init` there meanwhile: a repo after all.
+      if (found?.includes(ctx.cwd)) {
+        this.plainFolders.delete(`${ctx.on ?? ""}:${ctx.cwd}`);
+        tv.dirty = null;
+        if (current()) this.within(tv, () => this.load(cx, tv, { poll: false, quiet: false, why: "a repo now" }));
+        return;
+      }
+      const known = found ?? [...old.repos.keys()];
+      const fresh = old ? known.filter((r) => !old.repos.has(r)) : known;
+      const todo = want === "all" || !old ? known : [...new Set([...[...want].filter((r) => known.includes(r)), ...fresh])];
+      const results = await loadStatuses(todo, {
+        scope: tv.scope, on: ctx.on ?? null, old, poll,
+        skipSubmodules: (root) => this.noSubmodules.has(JSON.stringify([root, ctx.on ?? null, tv.scope])),
+      });
+      if (!current() || ctx.key !== tv.ctx.key) return;
+      if (want === "all") tv.dirty = null;
+      else if (tv.dirty instanceof Set) for (const r of want) tv.dirty.delete(r);
+      if (found) tv.rediscover = false;
+      this.within(tv, () => this.wsLoaded(cx, tv, { old, found, results, ctx, started }));
+    }, { quiet });
+  }
+
+  wsLoaded(cx, tv, { old, found, results, ctx, started }) {
+    let ws = old;
+    if (!ws) {
+      ws = new Workspace(ctx.cwd, ctx.on, tv.scope);
+      ws.rebuild(treeMode());
+    }
+    if (found) ws.setRoots(found);
+    const failed = [];
+    for (const r of results) {
+      if (r.status) {
+        ws.put(r.root, r.status, { root: r.root, on: ctx.on ?? null, base: r.status.base ?? null });
+        if (r.status.ignore_submodules) this.noSubmodules.add(JSON.stringify([r.root, ctx.on ?? null, tv.scope]));
+        if (!ctx.on) setIgnoredDirs(r.root, r.status.ignored_dirs ?? []);
+      } else if (goneRepo(r.error)) {
+        ws.drop(r.root);
+        tv.rediscover = true;
+      } else {
+        ws.fail(r.root, r.error);
+        failed.push(`${ws.relOf(r.root)}: ${r.error}`);
+      }
+    }
+    ws.relayout();
+    if (!old) {
+      this.work = ws;
+      this.commitFiles = null;
+      this.setMode("files", cx);
+    }
+    if (failed.length) this.flash.set(failed[0]);
+    this.error = ws.repos.size ? null : "No git repositories below this folder";
+    this.loadedKey = ctx.key;
+    if (!ctx.on) {
+      watchWorkspace(this.watcher, ctx.cwd, () => [...(tv.work?.workspace ? tv.work.repos.keys() : [])], cx, (cx, change) => {
+        if (change !== "all" && change.rediscover) tv.rediscover = true;
+        if (!this.place.shown() || this.cur !== tv) return false;
+        this.refresh(cx, { quiet: true, why: "watch", roots: change === "all" || change.rediscover ? null : change.roots }, tv);
+      });
+    } else this.watcher.root = null;
+    this.followSelection();
+    if (this.place.showsFirstFile && this.mode === "files" && !liveView(viewIn(this.tab()))) {
+      const first = ws.shownFile();
+      if (first) this.select(first, cx, { open: false, browse: false });
+    }
+    if (this.toAnswer && started >= this.toAnswer.after) {
+      answer(this.toAnswer.tab, this.toAnswer.seq);
+      this.toAnswer = null;
+    }
+    for (const repo of ws.shown()) knowEditor(repo.root, ctx.on ?? null, cx);
+  }
+
   // After a new status: when the file the pane shows went from where it
   // was (staged, unstaged, discarded, committed: here, from the pane or
   // anywhere), the pane shows where the list's selection went
@@ -677,8 +787,8 @@ export default class GitList extends View {
     const work = this.work;
     if (!tab || !work || !MODES[this.mode].actsOnWork) return;
     const view = liveView(viewIn(tab));
-    if (!view || view.commit || view.root !== work.where.root || view.on !== work.where.on) return;
-    const there = work.findFile(view.path, view.section);
+    if (!view || view.commit || !holds(work, view)) return;
+    const there = work.findFile(view.path, view.section, view.root);
     if (there) {
       if (!work.row()) work.select(there);
       // Its rev moved (an agent wrote to it, it was staged in part): the
@@ -807,9 +917,9 @@ export default class GitList extends View {
     const list = this.list();
     const row = list?.row();
     if (!row) return;
-    if (row.kind === "dir" && !(close && row.collapsed)) {
+    if ((row.kind === "dir" || row.kind === "repo") && !(close && row.collapsed)) {
       if (close !== row.collapsed) list.toggleFold(row);
-    } else if (close && list.tree) {
+    } else if (close && (list.tree || list.workspace)) {
       this.select(list.parent(row), cx);
     }
   }
@@ -819,7 +929,7 @@ export default class GitList extends View {
   enter(cx) {
     const list = this.list();
     const row = list?.row();
-    if (row?.kind === "dir") list.toggleFold(row);
+    if (row?.kind === "dir" || row?.kind === "repo") list.toggleFold(row);
     else if (row) this.edit(row, cx);
   }
 
@@ -838,7 +948,7 @@ export default class GitList extends View {
       const cursor = cursorIn(tab);
       let line = cursor && sameFile(cursor, view) ? cursor.line : null;
       if (!line) line = (await gv(diffArgs(view, { dark: isDark(theme().background), unfold: false })))?.first_change ?? 1;
-      await openNvim({ root: list.where.root, on: list.where.on, path: row.file.path, line, tab, space, view, closeDiff: this.place.closesForHerdrNvim, cx });
+      await openNvim({ root: view.root, on: view.on, path: row.file.path, line, tab, space, view, closeDiff: this.place.closesForHerdrNvim, cx });
     });
   }
 
@@ -850,13 +960,26 @@ export default class GitList extends View {
     row = row ?? list?.row();
     event("list", { rowAction: op, row: row?.key ?? null, mode: this.mode, scope: this.scope });
     if (!row || !MODES[this.mode].actsOnWork || this.scope !== "worktree") return;
+    if (row.kind === "repo") return this.repoAction(op, row, cx);
+    const where = list.workspace ? list.whereOf(row) : list.where;
     const section = row.section.id;
     if (!allowed(op, section)) return this.flash.set(`can't ${op} in ${row.section.title}`);
     const paths = list.filesOf(row);
     if (!paths.length) return;
-    if (op !== "discard") return this.act([op, "--section", section, "--", ...paths], list.where, cx);
+    if (op !== "discard") return this.act([op, "--section", section, "--", ...paths], where, cx);
     const what = row.kind === "header" ? `All ${paths.length} changed files` : row.kind === "dir" ? `All ${paths.length} changed files in ${row.path}` : row.file.path;
-    confirmDiscard("gitview", what, { where: list.where, paths, section });
+    confirmDiscard("gitview", list.workspace ? `${what} in ${row.repo.rel}` : what, { where, paths, section });
+  }
+
+  // + − ↺ on a repo's header (workspace mode): every file of that repo the
+  // op applies to, section by section.
+  repoAction(op, row, cx) {
+    const parts = this.work.opSections(row.repo, op);
+    if (!parts.length) return this.flash.set(`nothing to ${op} in ${row.repo.rel}`);
+    const where = row.repo.list.where;
+    if (op !== "discard") return this.act(parts.map((p) => [op, "--section", p.section, "--", ...p.paths]), where, cx);
+    const paths = parts.flatMap((p) => p.paths);
+    confirmDiscard("gitview", `All ${paths.length} changed files in ${row.repo.rel}`, { where, paths, section: "changes" });
   }
 
   discardConfirmed(command, cx) {
@@ -879,17 +1002,19 @@ export default class GitList extends View {
   // One op on the repo the list came from, then a refresh.
   // `asked`: {tab, seq}: the pane's ask, answered when the status after
   // the op has been shown.
+  // `args`: one op's, or a list of them (run one after another).
   act(args, where, cx, asked = null) {
+    const ops = Array.isArray(args[0]) ? args : [args];
     // Its own watch batch can come before the op's reply: from now on.
-    this.ownOp = { at: Date.now() + 60000, paths: args.slice(args.indexOf("--") + 1) };
+    this.ownOp = { at: Date.now() + 60000, paths: ops.flatMap((a) => a.slice(a.indexOf("--") + 1)) };
     this.acting = asked;
     const tv = this.cur;
-    this.loads.run(cx, args[0], async (cx) => {
+    this.loads.run(cx, ops[0][0], async (cx) => {
       try {
         // (Another git briefly holding the index: the engine tries again.)
-        await gv([args[0], "--repo", where.root, "--root", ...onArgs(where.on), ...args.slice(1)]);
+        for (const a of ops) await gv([a[0], "--repo", where.root, "--root", ...onArgs(where.on), ...a.slice(1)]);
       } catch (e) {
-        event("list", { opFailed: args[0], error: message(e) });
+        event("list", { opFailed: ops[0][0], error: message(e) });
         notify({ title: "gitview", body: message(e), level: "error" });
         if (asked) answer(asked.tab, asked.seq);
         this.acting = null;
@@ -899,7 +1024,7 @@ export default class GitList extends View {
       if (this.acting === asked) this.acting = null;
       if (asked) this.toAnswer = { ...asked, after: Date.now() };
       if (this.ownOp) this.ownOp.at = Date.now(); // (revive may have dropped it)
-      this.refresh(cx, {}, tv);
+      this.refresh(cx, { roots: tv.work?.workspace ? [where.root] : null }, tv);
     });
   }
 
@@ -919,7 +1044,7 @@ export default class GitList extends View {
     const tv = this.cur;
     const text = tv.commitInput.value().trim();
     const work = this.work;
-    if (!text || !work || this.scope !== "worktree" || this.commitRunning()) return;
+    if (!text || !work?.where.root || this.scope !== "worktree" || this.commitRunning()) return;
     this.committing = Date.now();
     const started = Date.now();
     this.ownOp = { at: started + 60000, paths: [] }; // its index and refs writes
@@ -938,7 +1063,7 @@ export default class GitList extends View {
         this.committing = 0;
       }
       if (this.ownOp) this.ownOp.at = Date.now(); // (revive may have dropped it)
-      this.refresh(cx, {}, tv);
+      this.refresh(cx, { roots: work.workspace ? [work.where.root] : null }, tv);
     });
   }
 
@@ -982,20 +1107,22 @@ export default class GitList extends View {
 
   // ---- notes ----------------------------------------------------------------
 
+  // One repo's notes key (none in workspace mode: each note has its own).
   notesKey() {
-    return this.work ? notesKey(this.work.where.on, this.work.where.root) : null;
+    return this.work && !this.work.workspace ? notesKey(this.work.where.on, this.work.where.root) : null;
   }
 
   notes() {
+    if (this.work?.workspace) return this.work.notes();
     const key = this.notesKey();
     return key ? notesOf(key) : [];
   }
 
   send(cx) {
-    const key = this.notesKey();
+    const keys = this.work?.workspace ? this.work.noteGroups() : this.notesKey();
     const space = this.ctx?.space;
     this.loads.run(cx, "send", async () => {
-      if (!(await sendNotes(key, space))) this.flash.set("no notes yet: select lines in the diff (v or drag), then a");
+      if (!(await sendNotes(keys, space))) this.flash.set("no notes yet: select lines in the diff (v or drag), then a");
     });
   }
 
@@ -1010,7 +1137,7 @@ export default class GitList extends View {
     this.focusHere(cx);
     const list = this.list();
     if (!list || row.kind === "header") return;
-    if (row.kind === "dir") {
+    if (row.kind === "dir" || row.kind === "repo") {
       list.select(row);
       list.toggleFold(row);
     } else if (e.click_count >= 2) this.edit(row, cx);

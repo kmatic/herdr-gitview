@@ -1,8 +1,9 @@
 // gitview's "send notes to an agent" dialog. Props: { message, count, space,
-// key, ids }. Lists this space's agents, as the TUI lists its workspace's; enter places the notes in
+// sent: [{key, ids}] }. Lists this space's agents, as the TUI lists its workspace's; enter places the notes in
 // the chosen agent's input (you press enter there; no clipboard), shift+enter
 // sends them right away. The notes that went out leave the shared notes
-// (`key`: the repo's notes, `ids`: the ones sent).
+// (each `key`: a repo's notes, its `ids`: the ones sent; one repo's, or a
+// workspace's several).
 
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
@@ -45,11 +46,11 @@ export default class SendNotes extends View {
   choose(agent, submit, cx) {
     if (!agent || this.busy) return;
     this.busy = true;
-    const { message, overlay, ids, key } = this.given;
+    const { message, overlay, ids, key, sent } = this.given;
     cx.spawn(async (cx) => {
       try {
         await gv(["send", "--terminal", agent.address, ...(submit ? ["--submit"] : []), "--", message]);
-        if (key && ids?.length) removeNotes(key, ids);
+        for (const g of sent ?? (key ? [{ key, ids }] : [])) if (g.ids?.length) removeNotes(g.key, g.ids);
         notify({ title: "gitview", body: `notes ${submit ? "sent" : "placed"}: ${agent.program?.name ?? agent.app ?? agent.address}`, level: "success" });
         closeOverlay(overlay);
       } catch (e) {

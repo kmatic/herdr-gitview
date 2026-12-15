@@ -55,17 +55,22 @@ export function takeDiscard(mod, command) {
   return rec.payload;
 }
 
-// The send dialog for a repo's notes (`key`: shared.js notesKey). Resolves
-// false when there are none.
-export async function sendNotes(key, space) {
-  const notes = key ? notesOf(key) : [];
-  if (!notes.length) return false;
+// The send dialog for a repo's notes (`keys`: shared.js notesKey), or for
+// several repos' (workspace mode: [{key, prefix}], each note's file then
+// named from the workspace folder as `<prefix>/<file>`, where the agent
+// works). Resolves false when there are none.
+export async function sendNotes(keys, space) {
+  const groups = (typeof keys === "string" ? [{ key: keys, prefix: "" }] : keys ?? [])
+    .map((g) => ({ ...g, notes: notesOf(g.key) }))
+    .filter((g) => g.notes.length);
+  if (!groups.length) return false;
   // Where each was written goes along (section, cached, side, commit,
   // base): the engine says in the message what the line numbers count when
   // it isn't the file on disk. Our id doesn't.
-  const plain = notes.map(({ id, ...note }) => ({ ...note, cached: Boolean(note.cached) }));
+  const plain = groups.flatMap((g) => g.notes.map(({ id, ...note }) => ({ ...note, file: g.prefix ? `${g.prefix}/${note.file}` : note.file, cached: Boolean(note.cached) })));
   const { message } = await gv(["notes", "--", JSON.stringify(plain)]);
   const height = Math.min(420, 140 + 32 * Math.max(1, agents().filter((a) => a.space === space).length));
-  openOverlay({ mod: "gitview-agents", kind: "dialog", modal: true, width: 460, height, props: { message, count: notes.length, space, key, ids: notes.map((n) => n.id) } });
+  const sent = groups.map((g) => ({ key: g.key, ids: g.notes.map((n) => n.id) }));
+  openOverlay({ mod: "gitview-agents", kind: "dialog", modal: true, width: 460, height, props: { message, count: plain.length, space, sent } });
   return true;
 }

@@ -18,29 +18,39 @@ export function noteMove(v, delta) {
   v.reveal(v.noteSel, { margin: 8 });
 }
 
+// (A workspace's notes carry their repo's key.)
 export function deleteNote(v, note) {
-  if (note) removeNotes(v.notesKey(), [note.id]);
+  if (note) removeNotes(note._key ?? v.notesKey(), [note.id]);
 }
 
 // Historical notes reopen their commit. A working note opens on the loaded
 // list's file whose diff shows it (shared.js showsNote), at its line on its
 // side. One the other scope shows says the way there (`w` is the file
 // list's key).
+// In workspace mode a note goes to its own repo's list (workspace.js).
 export function jumpToNote(v, note, cx) {
   if (!note || !v.work) return;
+  const ws = v.work.workspace ? v.work : null;
+  const list = ws ? ws.listOf(note._root) : v.work;
   const end = note.end || note.start || null;
   const line = end && note.side === "old" ? { o: end } : end;
-  if (note.commit) return openCommit(v, { sha: note.commit, short: note.commit.slice(0, 7), subject: note.subject ?? "" }, cx, { path: note.file, line });
-  const row = rowShowing(v.work, note);
+  if (note.commit) {
+    const where = ws ? ws.repos.get(note._root)?.list?.where ?? { root: note._root, on: ws.on, base: null } : v.work.where;
+    return openCommit(v, { sha: note.commit, short: note.commit.slice(0, 7), subject: note.subject ?? "" }, cx, { path: note.file, line }, where);
+  }
+  if (!list) return v.flash.set(`${note.label ?? note.file} has no changes now`);
+  const inner = rowShowing(list, note);
+  const row = inner && ws ? ws.wrap(note._root, inner) : inner;
   if (row) return v.setMode("files", cx, { row, line });
   // "vs base" holds every file the branch changed, uncommitted ones too:
   // from there, uncommitted is the way only for what vs base can't show.
-  const inBranch = v.work.status?.scope === "branch";
-  const vsBase = canShow("branch", inBranch ? v.work.where?.base : note.base, note);
+  const inBranch = list.status?.scope === "branch";
+  const vsBase = canShow("branch", inBranch ? list.where?.base : note.base, note);
   if (!inBranch && vsBase) return v.flash.set("it's in vs base: esc, then w");
   if (inBranch && !vsBase && canShow("worktree", null, note)) return v.flash.set("it's in uncommitted: esc, then w");
-  const listed = v.work.status?.sections?.some((s) => s.files.some((f) => f.path === note.file));
-  v.flash.set(listed ? `${note.file}: the note's lines aren't in this diff now` : `${note.file} has no changes now`);
+  const listed = list.status?.sections?.some((s) => s.files.some((f) => f.path === note.file));
+  const name = note.label ?? note.file;
+  v.flash.set(listed ? `${name}: the note's lines aren't in this diff now` : `${name} has no changes now`);
 }
 
 // The loaded list's row of the note's file whose diff shows the note.
@@ -83,7 +93,7 @@ export function noteRow(n, i, ctx) {
         .flex_1()
         .min_w(0)
         .gap(2)
-        .child(h_flex().min_w(0).child(pathLabel(t, n.file, { size: 12, grow: false })).child(div().flex_none().text_size(12).text_color(t.accent).child(`:${noteLines(n)}`))
+        .child(h_flex().min_w(0).child(pathLabel(t, n.label ?? n.file, { size: 12, grow: false })).child(div().flex_none().text_size(12).text_color(t.accent).child(`:${noteLines(n)}`))
           .when(Boolean(n.commit), (e) => e.child(div().flex_none().pl(6).text_size(11).font_family("JetBrains Mono").text_color(t.dim).child(`@${n.commit?.slice(0, 7)}`))))
         .child(div().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(n.text.split("\n")[0])),
     )

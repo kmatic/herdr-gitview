@@ -61,7 +61,8 @@ export function openLog(v, cx) {
 export function loadLog(v, cx) {
   const where = v.work?.where;
   const history = v.history;
-  if (where) v.loads.run(cx, "log", () => history.load(where));
+  if (!where?.root) return v.flash.set("select a file first: history is its repo's");
+  v.loads.run(cx, "log", () => history.load(where));
 }
 
 export function toggleLogFilter(v, cx) {
@@ -75,8 +76,8 @@ export function logMove(v, delta) {
 }
 
 // A commit's files, as a file list of their own; the first one's diff shows.
-export function openCommit(v, c, cx, target = null) {
-  const where = v.work?.where;
+// `where`: the repo (a workspace note's own; else the list's).
+export function openCommit(v, c, cx, target = null, where = v.work?.where) {
   if (!c || !where) return;
   const tv = v.cur; // the tab's gitview it's for (tabs.js)
   v.loads.run(cx, "commit-files", async (cx) => {
