@@ -344,12 +344,19 @@ KEY0=":$(cd "$S" && pwd -P)"
 N0=$(shared "len(s.get('gitview.notes',{}).get('$KEY0',[]))")
 do_ "gitview-diff.note:a note on a commit"
 sleep 0.5
-[ "$(shared "len(s.get('gitview.notes',{}).get('$KEY0',[]))")" = "$N0" ] && ok "no notes on a commit's diff (as the TUI)" || fail "a note on a commit"
+# A commit's diff takes notes (#38), kept with the commit's sha.
+[ "$(shared "len(s.get('gitview.notes',{}).get('$KEY0',[]))")" = "$((N0 + 1))" ] && [ "$(shared "s['gitview.notes']['$KEY0'][-1].get('commit') or ''")" = "$(git -C "$S" rev-parse HEAD~1)" ] && ok "a note on a commit's diff, kept with its sha" || fail "a note on a commit"
 do_ gitview.key:escape
 do_ gitview.key:escape
 expect '[ "$(view_of $TAB commit)" = null ] && [ "$(view_of $TAB scope)" = uncommitted ]' "back to the uncommitted list: the pane leaves the commit's file for the list's selected change"
 SELP=$(view_of $TAB path)
 git -C "$S" status --porcelain | grep -q " $SELP$\|?? $SELP$" && ok "that file has uncommitted changes" || fail "the pane shows $SELP, not a changed file"
+# The commit's note goes from the notes list (n, d): the notes below start from none.
+n0() { shared "len(s.get('gitview.notes',{}).get('$KEY0',[]))"; }
+do_ gitview.key:n
+do_ gitview.key:d
+expect '[ "$(n0)" = "$N0" ]' "the notes list deletes the commit's note (d)"
+do_ gitview.key:escape
 
 step "notes: drag-select, note, the notes list"
 do_ gitview.click:src/main.rs

@@ -66,7 +66,8 @@ version=$(plutil -extract CFBundleShortVersionString raw "${APP_REAL%/MacOS/*}/I
 echo "{\"last_run\": \"$version\", \"presented\": []}" >"$HERDR_APP_HOME/update-notes.json" # no "Updated" toast
 
 PY=
-for c in python3 /usr/bin/python3 /opt/homebrew/bin/python3 /opt/homebrew/anaconda3/bin/python3; do
+# E2E_PYTHON: one with them (a venv), else the usual places.
+for c in ${E2E_PYTHON:-} python3 /usr/bin/python3 /opt/homebrew/bin/python3 /opt/homebrew/anaconda3/bin/python3; do
   if "$c" -c 'import Quartz, PIL' 2>/dev/null; then PY=$(command -v "$c"); break; fi
 done
 [ -n "$PY" ] || { echo "no python3 with pyobjc (Quartz) for key presses and Pillow for pixel probes" >&2; exit 1; }
@@ -314,7 +315,8 @@ print(json.dumps(find(json.load(open(f"{home}/layouts/{name}.json")))))
 EOF
 }
 panel_slot() { layout_node changes | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["content"], sort_keys=True))'; }
-panel_shows() { [ "$(panel_slot)" = '{"mod": "gitview", "props": {"replaces": {"mod": "changes"}}}' ]; }
+# (Herdr 0.1.21's stock slot has props of its own, {"bare": true}: kept in replaces.)
+panel_shows() { panel_slot | python3 -c 'import json,sys; c=json.load(sys.stdin); sys.exit(0 if c.get("mod") == "gitview" and c.get("props", {}).get("replaces", {}).get("mod") == "changes" else 1)'; }
 # The side panel's clicks (shown/hidden, the stack's child), as the app
 # keeps them in layouts/.state: "open changes", "hidden files", ...
 panel_state() {
