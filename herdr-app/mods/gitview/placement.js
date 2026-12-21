@@ -26,6 +26,7 @@ const PANEL = {
   takesKeyboard: false,
   // A layout block, not a pane: the app's focus reaches it only by pane.go.
   hasAppFocus: () => false,
+  followsAppFocus: false,
   frame: (e, t, focused) => e.rounded(10).overflow_hidden().border_1().border_color(focused ? t.accent : t.border),
   follow: () => new PanelFollow(),
   // The keyboard and the app's focus together, the one way the app has for
@@ -60,6 +61,13 @@ const tabList = (p) => ({
   showsFirstFile: true, // its pane opens with it: the first file shows at once
   frame: (e) => e,
   follow: () => null,
+  // The app's focus landing on its pane gives it the keys (focusArrivals:
+  // null while the pane isn't listed yet).
+  followsAppFocus: true,
+  appFocusOnPane: () => {
+    const me = ownPane(p);
+    return me ? focused()?.pane === me.pane : null;
+  },
   // The app's focus ring is on the list's own pane already.
   hasAppFocus: () => {
     const me = ownPane(p);
@@ -209,8 +217,11 @@ function showPanel(p, what) {
 
 // Opened by the panel in a tab ({tab}): it has × and gives way to
 // herdr-nvim's nvim. In cmd-g's tab ({space, own}): half the tab, kept.
-const panelPane = (p) => ({ tab: () => p.tab ?? null, closeButton: true, closesForHerdrNvim: true });
-const tabPane = (p) => ({ tab: () => ownTab(p.space ?? null), closeButton: false, closesForHerdrNvim: false });
+// `followsAppFocus`: the app's focus landing on the pane gives it the keys
+// (focusArrivals); not beside the panel, whose list holds the keys while
+// the app's focus stays on this pane.
+const panelPane = (p) => ({ tab: () => p.tab ?? null, closeButton: true, closesForHerdrNvim: true, followsAppFocus: false });
+const tabPane = (p) => ({ tab: () => ownTab(p.space ?? null), closeButton: false, closesForHerdrNvim: false, followsAppFocus: true });
 
 // `p`: the copy's props, from its init.
 export const panePlacement = (p) => (p?.own ? tabPane(p) : panelPane(p ?? {}));

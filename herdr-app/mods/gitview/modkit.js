@@ -407,6 +407,50 @@ export function oneShot(cx, work, name = "launcher") {
   });
 }
 
+// The app's focus came onto the copy's pane with no "focus" (the app sends
+// one only for pane.go and a closed popup): the editor Enter opened beside
+// it quit, or the person came back to its tab. Then `take(cx)`, as "focus"
+// would, unless the copy has the keys. Only on those arrivals: a popup over
+// the pane takes the keys while the app's focus stays on the pane.
+// `onPane()`: the app's focus is on the copy's pane (null: its pane isn't
+// listed yet); `holds()`: it has the keys; `onScreen()`: its tab is shown.
+// Call the returned function from render (not the first draw: init
+// decides that).
+export function focusArrivals(cx, { onPane, holds, onScreen, take }) {
+  const kick = debounced(cx, 0, (cx) => { if (onPane() && !holds()) take(cx); });
+  let was = null;
+  let tick = Date.now();
+  let left = false; // the tab was seen hidden
+  let lookUntil = 0;
+  // Back on the tab (seen hidden, or no tick for a while: a hidden copy's
+  // timers may pause), the keys leave the hidden copy a moment later, so
+  // they're looked for during a second.
+  cx.timer.every(100, () => {
+    const now = Date.now();
+    const gap = now - tick > 500;
+    tick = now;
+    if (!onScreen()) {
+      left = true;
+      lookUntil = 0;
+      return;
+    }
+    if (left || gap) lookUntil = now + 1000;
+    left = false;
+    if (!lookUntil) return;
+    if (now > lookUntil) lookUntil = 0;
+    else if (onPane() && !holds()) {
+      lookUntil = 0;
+      kick();
+    }
+  });
+  return () => {
+    const on = onPane();
+    if (on === null) return;
+    if (was === false && on) kick();
+    was = on;
+  };
+}
+
 // Take the keyboard and make sure it stays: the app may hand it over a
 // moment later than it draws the focus (a "focus" from pane.go, a click).
 // Checks for a second, stops once held twice or when focus went elsewhere.

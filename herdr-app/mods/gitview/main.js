@@ -21,7 +21,7 @@ import { diffArgs, isDark, sameFile, sameShown } from "./model.js";
 import { allowed, confirmDiscard, sendNotes, takeDiscard } from "./actions.js";
 import { answer, askIn, cursorIn, handoffIn, setIgnoredDirs, handoffs, liveView, notesKey, notesOf, openTabs, setHandoff, setOpenTab, setTreeMode, setView, treeMode, viewIn } from "./shared.js";
 import { aimAt, diffPane, panelState, herdrNvimPanes, takePlace } from "./layout.js";
-import { Flash, Loads, commandLoop, debounced, followStamp, stampMoved, takeKeyboard, watch } from "./modkit.js";
+import { Flash, Loads, commandLoop, debounced, focusArrivals, followStamp, stampMoved, takeKeyboard, watch } from "./modkit.js";
 import { listPlacement } from "./placement.js";
 import { staleWhy } from "./notice.js";
 import { closeEditorOf, editorIn, editorState, liveEditor, quitEditor, setEditor } from "./editors.js";
@@ -109,6 +109,13 @@ export default class GitList extends View {
     });
     cx.timer.every(10000, (cx) => { if (!this.ctx?.on && this.place.shown() && Date.now() - (this.statusAt ?? 0) > 30000) this.refresh(cx, { poll: true, why: "poll" }); });
     commandLoop(cx, { tr: this.tr, loads: this.loads, flash: this.flash, name: "gitview", before: (cx) => this.notice(cx), handle: (c, cx) => runCommand(this, c, cx) });
+    // The app's focus came back with no "focus" (focusArrivals): as if it had.
+    this.arrivals = this.place.followsAppFocus ? focusArrivals(cx, {
+      onPane: () => this.place.appFocusOnPane(),
+      holds: () => this.handle.is_focused() || Boolean(this.typing),
+      onScreen: () => this.place.shown(),
+      take: (cx) => this.focusArrived(cx),
+    }) : null;
     if (this.place.takesKeyboard) this.focusList(cx);
   }
 
@@ -130,6 +137,14 @@ export default class GitList extends View {
       this.afterFocus = null;
       takeKeyboard(this, cx, { pane, focus: () => this.commitInput.focus(), has: typing });
     } else takeKeyboard(this, cx, { pane, stop: typing });
+  }
+
+  // The app's focus came back with no "focus" (focusArrivals, cmd-g's
+  // tab): as if it had.
+  focusArrived(cx) {
+    this.tr.line("state", { focus: "arrived" });
+    runCommand(this, "focus", cx);
+    cx.notify();
   }
 
   // The keys here: within the list when the app's focus is already on it
@@ -1206,6 +1221,7 @@ export default class GitList extends View {
 
   draw(cx) {
     if (this.stale()) this.kick();
+    this.arrivals?.();
     const t = theme();
     const focused = this.showsFocus();
     const notes = this.notes();

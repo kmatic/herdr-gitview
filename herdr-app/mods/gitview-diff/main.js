@@ -24,8 +24,8 @@ import { gv, message } from "./engine.js";
 import { diffArgs, isDark, sameFile, sameShown } from "./model.js";
 import { allowed, confirmDiscard, sendNotes, takeDiscard } from "./actions.js";
 import { addNote, answerIn, ask, cursorIn, liveView, notesKey, notesForView, previewOff, relativeOn, removeNotes, setCursor, setPreviewOff, setVim, updateNote, viewIn, vimOn } from "./shared.js";
-import { diffPane } from "./layout.js";
-import { Flash, Loads, commandLoop, debounced, keyEvent, keyName, takeKeyboard } from "./modkit.js";
+import { diffPane, onScreen } from "./layout.js";
+import { Flash, Loads, commandLoop, debounced, focusArrivals, keyEvent, keyName, takeKeyboard } from "./modkit.js";
 import { panePlacement } from "./placement.js";
 import { editorLabel, knowEditor, openNvim } from "./nvim.js";
 import { Scroller } from "./scroller.js";
@@ -89,6 +89,8 @@ export default class GitDiff extends View {
     this.maxCols = 0; // the widest row in display columns (from the diff data)
     this.composer = TextareaState.new({ placeholder: "Note for the agent", rows: 3 });
     this.composer.on("submit", (_e, cx) => this.saveNote(this.composer.value(), cx));
+    this.composer.on("focus", () => (this.composing = true));
+    this.composer.on("blur", () => (this.composing = false));
     this.view = null; // what's shown (a view from the list), null: nothing
     this.seq = 0; // the stored view's seq and showing, as last seen
     this.showing = 0;
@@ -111,6 +113,12 @@ export default class GitDiff extends View {
     this.loads = new Loads((m) => this.flash.set(m));
     // What render notices (a new view, a theme switch) loads from here.
     this.kick = debounced(cx, 0, (cx) => this.sync(cx));
+    this.arrivals = this.place.followsAppFocus ? focusArrivals(cx, {
+      onPane: () => (this.myPane() ? this.hasRing() : null),
+      holds: () => this.handle.is_focused() || this.composing,
+      onScreen: () => onScreen(this.tab()),
+      take: (cx) => this.focusArrived(cx),
+    }) : null;
     this.sync(cx);
     commandLoop(cx, { tr: this.tr, loads: this.loads, flash: this.flash, name: "gitview-diff", before: (cx) => this.sync(cx), handle: (c, cx) => this.command(c, cx) });
   }
@@ -129,6 +137,19 @@ export default class GitDiff extends View {
   focusHere(cx) {
     if (this.myPane() && focused()?.pane === this.myPane()) this.handle.focus();
     else this.focusPane(cx);
+  }
+
+  // The app's focus ring is on this copy's pane.
+  hasRing() {
+    const me = this.myPane();
+    return Boolean(me) && focused()?.pane === me;
+  }
+
+  // The app's focus came back with no "focus" (focusArrivals): as if it had.
+  focusArrived(cx) {
+    this.tr.line("state", { focus: "arrived" });
+    takeKeyboard(this, cx);
+    cx.notify();
   }
 
   // The keyboard and the app's focus together.
@@ -681,7 +702,7 @@ export default class GitDiff extends View {
     return {
       tab: this.tab(),
       focused: this.handle.is_focused(),
-      ring: Boolean(this.myPane()) && focused()?.pane === this.myPane(),
+      ring: this.hasRing(),
       seq: this.seq,
       file: v ? `${v.section}:${v.path}${v.commit ? `@${v.commit.slice(0, 7)}` : ""}` : null,
       shown: viewIn(this.tab())?.path ?? null,
@@ -711,6 +732,7 @@ export default class GitDiff extends View {
   draw(cx) {
     const t = theme();
     this.renderLook();
+    this.arrivals?.();
     const focused = this.handle.is_focused();
     const key = this.notesKey();
     // The body shows the shown file, or (just switched) the one before.
