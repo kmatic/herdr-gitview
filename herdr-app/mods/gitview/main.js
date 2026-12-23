@@ -32,6 +32,7 @@ import { unzoom } from "./zoom.js";
 import { footer } from "./chrome.js";
 import { chipsFor, handleKey, runCommand, showKeys } from "./keys.js";
 import { MODES } from "./modes.js";
+import { canonical } from "./path.js";
 import { Workspace, discoverRepos, goneRepo, loadStatuses, watchWorkspace } from "./workspace.js";
 
 // The list's repo (or, in workspace mode, one of its repos) is the view's.
@@ -712,16 +713,17 @@ export default class GitList extends View {
       tv.statusAt = started;
       const ctx = tv.ctx;
       const want = tv.dirty === "all" ? "all" : new Set(tv.dirty ?? []);
-      const old = tv.work?.workspace && tv.work.folder === ctx.cwd && tv.work.on === (ctx.on ?? null) && tv.work.scope === tv.scope ? tv.work : null;
+      const folder = ctx.on ? ctx.cwd : canonical(ctx.cwd);
+      const old = tv.work?.workspace && tv.work.folder === folder && tv.work.on === (ctx.on ?? null) && tv.work.scope === tv.scope ? tv.work : null;
       let found = null;
       try {
-        if (want === "all" || !old || tv.rediscover) found = await discoverRepos(ctx.cwd, ctx.on);
+        if (want === "all" || !old || tv.rediscover) found = await discoverRepos(folder, ctx.on);
       } catch (e) {
         if (current() && ctx.key === tv.ctx.key) this.within(tv, () => this.flash.set(message(e)));
         return;
       }
       // `git init` there meanwhile: a repo after all.
-      if (found?.includes(ctx.cwd)) {
+      if (found?.includes(folder)) {
         this.plainFolders.delete(`${ctx.on ?? ""}:${ctx.cwd}`);
         tv.dirty = null;
         if (current()) this.within(tv, () => this.load(cx, tv, { poll: false, quiet: false, why: "a repo now" }));
@@ -738,14 +740,14 @@ export default class GitList extends View {
       if (want === "all") tv.dirty = null;
       else if (tv.dirty instanceof Set) for (const r of want) tv.dirty.delete(r);
       if (found) tv.rediscover = false;
-      this.within(tv, () => this.wsLoaded(cx, tv, { old, found, results, ctx, started }));
+      this.within(tv, () => this.wsLoaded(cx, tv, { folder, old, found, results, ctx, started }));
     }, { quiet });
   }
 
-  wsLoaded(cx, tv, { old, found, results, ctx, started }) {
+  wsLoaded(cx, tv, { folder, old, found, results, ctx, started }) {
     let ws = old;
     if (!ws) {
-      ws = new Workspace(ctx.cwd, ctx.on, tv.scope);
+      ws = new Workspace(folder, ctx.on, tv.scope);
       ws.rebuild(treeMode());
     }
     if (found) ws.setRoots(found);
@@ -773,7 +775,7 @@ export default class GitList extends View {
     this.error = ws.repos.size ? null : "No git repositories below this folder";
     this.loadedKey = ctx.key;
     if (!ctx.on) {
-      watchWorkspace(this.watcher, ctx.cwd, () => [...(tv.work?.workspace ? tv.work.repos.keys() : [])], cx, (cx, change) => {
+      watchWorkspace(this.watcher, folder, () => [...(tv.work?.workspace ? tv.work.repos.keys() : [])], cx, (cx, change) => {
         if (change !== "all" && change.rediscover) tv.rediscover = true;
         if (!this.place.shown() || this.cur !== tv) return false;
         this.refresh(cx, { quiet: true, why: "watch", roots: change === "all" || change.rediscover ? null : change.roots }, tv);

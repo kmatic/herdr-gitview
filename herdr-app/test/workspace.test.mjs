@@ -4,7 +4,7 @@
 import { world, reset } from "./stub.mjs";
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-const { Workspace, parseFind, routeBatch, shortName } = await import("../mods/gitview/workspace.js");
+const { Workspace, discoverRepos, parseFind, routeBatch, shortName } = await import("../mods/gitview/workspace.js");
 const { sendNotes } = await import("../mods/gitview/actions.js");
 const { addNote, notesKey, setIgnoredDirs } = await import("../mods/gitview/shared.js");
 
@@ -35,6 +35,18 @@ beforeEach(() => reset());
 test("discovery: .git folders and worktree .git files, sorted, the folder's own .git kept for the caller", () => {
   const out = "/w/web/.git\n/w/worktrees/T-1/mobile/.git\n/w/api/.git\n\n/w/api/.git\n";
   assert.deepEqual(parseFind(out), ["/w/api", "/w/web", "/w/worktrees/T-1/mobile"]);
+});
+
+test("discovery on Windows: PowerShell in the folder, not find.exe; a remote folder still uses find", async () => {
+  reset({ platform: "windows" });
+  const calls = [];
+  world.exec = async (bin, args, options) => {
+    calls.push([bin, options.cwd ?? null]);
+    return { code: 0, stdout: "C:/w/web/.git\r\nC:/w/api/.git\r\n", stderr: "" };
+  };
+  assert.deepEqual(await discoverRepos("C:/w"), ["C:/w/api", "C:/w/web"]);
+  await discoverRepos("/w", "box");
+  assert.deepEqual(calls, [["powershell.exe", "C:/w"], ["find", null]]);
 });
 
 test("rows: a header per repo with changes, in path order, then its own sections and files; clean repos hidden", () => {

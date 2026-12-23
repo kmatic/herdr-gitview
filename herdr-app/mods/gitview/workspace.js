@@ -11,7 +11,7 @@ import { gv, message, onArgs } from "./engine.js";
 import { FileList } from "./filelist.js";
 import { fileOrder, lineTotals } from "./model.js";
 import { batchPaths } from "./modkit.js";
-import { canonical, key } from "./path.js";
+import { canonical, key, windows } from "./path.js";
 import { changedAt, notesKey, notesOf, stampChanged } from "./shared.js";
 
 // Folders discovery never looks into: dependencies and build output.
@@ -20,9 +20,35 @@ const DEPTH = 4; // folder/worktrees/<ticket>/<repo>/.git
 const CONCURRENCY = 6;
 const STAMP_MS = 250; // as modkit's watch
 
+// The same search on Windows, whose find.exe searches text. It runs in the
+// folder, so no path needs quoting; links aren't followed, as find doesn't.
+const WINDOWS_FIND = `
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+$prune = '${PRUNE.join(",")}'.Split(',')
+$level = @(New-Object IO.DirectoryInfo (Get-Location).ProviderPath)
+for ($depth = 1; $depth -le ${DEPTH}; $depth++) {
+  $next = New-Object Collections.ArrayList
+  foreach ($dir in $level) {
+    $git = [IO.Path]::Combine($dir.FullName, '.git')
+    if ([IO.Directory]::Exists($git) -or [IO.File]::Exists($git)) { [Console]::Out.WriteLine($git.Replace('\\', '/')) }
+    if ($depth -eq ${DEPTH}) { continue }
+    try { $subs = $dir.GetDirectories() } catch { continue }
+    foreach ($sub in $subs) {
+      if ($sub.Name -ne '.git' -and $prune -notcontains $sub.Name -and -not ($sub.Attributes -band [IO.FileAttributes]::ReparsePoint)) { [void]$next.Add($sub) }
+    }
+  }
+  $level = $next
+}
+exit 0`;
+
 // The repos below `folder`: each `.git` folder, or file (a worktree's), up
 // to DEPTH levels down. Sorted by path. On `on`, run there.
 export async function discoverRepos(folder, on = null) {
+  if (!on && windows()) {
+    const r = await exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_FIND], { cwd: folder, timeout: 20000 });
+    if (r.code) throw new Error(r.stderr?.trim() || "could not look for repositories");
+    return parseFind(r.stdout ?? "");
+  }
   const prune = PRUNE.flatMap((n, i) => [...(i ? ["-o"] : []), "-name", n]);
   const args = [folder, "-maxdepth", String(DEPTH), "(", ...prune, ")", "-prune", "-o", "-name", ".git", "-print", "-prune"];
   const r = await exec("find", args, { on: on ?? undefined, timeout: 20000 });
