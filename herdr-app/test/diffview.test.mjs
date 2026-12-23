@@ -24,6 +24,7 @@ test("a deleted line (no new number) gets no note; the composer goes under the r
 test("display columns: ASCII is one per code point, CJK / full-width / emoji are two", () => {
   assert.equal(displayColumns("hello"), 5);
   assert.equal(displayColumns(""), 0);
+  assert.equal(displayColumns("caf\u00e9 \u0416"), 6); // é, Ж: narrow, not ASCII
   assert.equal(displayColumns("\u4e16\u754c"), 4); // 世界: two wide
   assert.equal(displayColumns("a\u4e16b"), 4); // 1 + 2 + 1
   assert.equal(displayColumns("\uff21\uff22"), 4); // ＡＢ full-width

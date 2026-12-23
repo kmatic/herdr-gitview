@@ -140,8 +140,14 @@ function glyphColumns(cp) {
   return wide ? 2 : 1;
 }
 
+// Text with no wide glyph: everything below Hangul Jamo, the first range above.
+const NARROW = /^[\u0000-\u10ff]*$/;
+
 // The display columns of a string: each code point's glyph columns summed.
+// Narrow text is its length: the app interrupts a render that takes too
+// long, and walking every character of a big diff did.
 export function displayColumns(text) {
+  if (NARROW.test(text)) return text.length;
   let n = 0;
   for (const ch of text) n += glyphColumns(ch.codePointAt(0));
   return n;
